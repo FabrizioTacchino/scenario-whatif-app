@@ -1405,20 +1405,25 @@ async function _pullIfNewer(since) {
                         console.info(`[SyncManager] Persona dedup: merging local ${oldLocalId} → remote ${mapped.id} (${mapped.cognome} ${mapped.nome})`);
                         localPersone[dupIdx] = mapped;
 
+                        // La coppia va annotata prima di toccare le
+                        // allocazioni: quelle che adesso non sono su questo PC
+                        // arrivano dal cloud piu' tardi, e il pull le ricuce
+                        // leggendo il registro. Senza, restavano appese al
+                        // vecchio id per sempre.
+                        annotaRimappature([[oldLocalId, mapped.id]]);
+
                         // Remap allocazioni that referenced the old local ID
                         try {
                             const allocRaw = localStorage.getItem('whatif_allocazioni');
                             if (allocRaw) {
                                 const allocs = JSON.parse(allocRaw);
-                                let remapped = 0;
-                                for (const a of allocs) {
-                                    if (a.personaId === oldLocalId) {
-                                        a.personaId = mapped.id;
-                                        remapped++;
-                                    }
-                                }
-                                if (remapped > 0) {
-                                    console.info(`[SyncManager] Remapped ${remapped} allocazioni from ${oldLocalId} → ${mapped.id}`);
+                                // Stessa ricucitura del pull: segue la catena
+                                // e segna le righe da rispedire. Il pezzo che
+                                // mancava era proprio l'invio - la correzione
+                                // restava su questo PC e il cloud continuava a
+                                // puntare al vecchio id.
+                                const ricucite = _ricuciAllocazioni(allocs);
+                                if (ricucite > 0) {
                                     safeSetItem('whatif_allocazioni', JSON.stringify(allocs));
                                 }
                             }
