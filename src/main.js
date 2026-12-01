@@ -21,7 +21,7 @@ import { registraRinomina, rilevaCodiciSuperati, pushRinomineToCloud, pullRinomi
 import { PAESI, listaPaesi, getPaese, setMappa, rinominaPaese, codiciDaAssegnare, pullPaesiFromCloud, pushPaesiToCloud } from './commessePaese.js';
 import { computeResourceMatrix, computeResourceKpis } from './resourceEngine.js';
 import { generateReport } from './reportGenerator.js';
-import { supabase, signIn, signUp, signOut, getSession, onAuthStateChange, getUserRole, listUsers, updateUserRole } from './supabaseClient.js';
+import { supabase, signIn, signUp, signOut, getSession, onAuthStateChange, getUserRole, listUsers, updateUserRole, cloudRaggiungibile } from './supabaseClient.js';
 import { initSync, stopSync, sincronizzaAdesso, getSyncStatus, onSyncStatusChange, trackDeletion, getCurrentRole, canWrite, fetchAllScenariosFromCloud, pushScenarioApproval, pushScenarioDelete, pushSingleScenario, pushScenarioRestore, onPresenceChange, getOnlineUsers, deleteAllocazioniScenarioCloud, purgeScenarioCloud, pushBaselineNow, pushScenariNow, pushAllocazioniNow } from './syncManager.js';
 import { Chart, registerables } from 'chart.js';
 import ChartDataLabels from 'chartjs-plugin-datalabels';
@@ -468,6 +468,8 @@ async function initCloudSync() {
     try {
         const session = await getSession();
         if (session) {
+            _ricordaAccesso();
+            _tentativiRiprova = 0;
             updateCloudIndicator('syncing');
             _currentUserRole = await getUserRole();
             _currentUserEmail = session.user.email || null;
@@ -487,12 +489,23 @@ async function initCloudSync() {
                     initApp();
                 }
             }
+        } else if (_eraEntrato() && !(await cloudRaggiungibile())) {
+            // Da questo computer si era entrati e il cloud non risponde: non e'
+            // un logout, e' un guasto. Mandare al login farebbe rifare
+            // l'accesso a tutti per niente, quando basta aspettare.
+            updateCloudIndicator('irraggiungibile');
+            _riprovaCollegamento();
         } else {
             updateCloudIndicator('disconnected');
         }
     } catch (err) {
         console.error('[CloudSync] init error:', err);
-        updateCloudIndicator('error');
+        if (_eraEntrato()) {
+            updateCloudIndicator('irraggiungibile');
+            _riprovaCollegamento();
+        } else {
+            updateCloudIndicator('error');
+        }
     }
 
     // Listen for status changes
@@ -692,16 +705,52 @@ function _showSyncUpdateBanner(changedKeys = []) {
     setTimeout(() => banner.remove(), 30000);
 }
 
+/**
+ * Ricorda che da questo computer qualcuno era entrato. Senza questa memoria
+ * un cloud muto e un "non sei mai entrato" si vedono uguali: in tutti e due i
+ * casi getSession() torna vuoto, perche' quando il rinnovo del gettone
+ * fallisce la libreria butta via la sessione salvata.
+ *
+ * Si cancella solo con il logout esplicito: e' l'unico momento in cui
+ * l'utente ha davvero detto di voler uscire.
+ */
+const CHIAVE_ENTRATO = 'whatif_cloud_entrato';
+function _ricordaAccesso() { try { localStorage.setItem(CHIAVE_ENTRATO, '1'); } catch { /* spazio pieno: pazienza */ } }
+function _dimenticaAccesso() { try { localStorage.removeItem(CHIAVE_ENTRATO); } catch { /* idem */ } }
+function _eraEntrato() { try { return localStorage.getItem(CHIAVE_ENTRATO) === '1'; } catch { return false; } }
+
+let _timerRiprova = null;
+let _tentativiRiprova = 0;
+
+/**
+ * Riprova da sola, con attese che raddoppiano: un guasto del cloud dura
+ * minuti, non giorni, e nessuno deve stare a cliccare. Si ferma dopo otto
+ * tentativi, cioe' circa due ore, per non tenere un timer vivo all'infinito.
+ */
+function _riprovaCollegamento() {
+    if (_timerRiprova) return;
+    if (_tentativiRiprova >= 8) return;
+    const attesa = Math.min(60000 * Math.pow(2, _tentativiRiprova), 600000);
+    _tentativiRiprova++;
+    _timerRiprova = setTimeout(() => {
+        _timerRiprova = null;
+        initCloudSync();
+    }, attesa);
+}
+
 function updateCloudIndicator(state) {
     const states = ['disconnected', 'connected', 'syncing', 'error'];
+    // "irraggiungibile" non ha un'icona sua: usa quella di errore, perche' e'
+    // un guasto da aspettare, non un invito ad accedere.
+    const icona = state === 'irraggiungibile' ? 'error' : state;
     states.forEach(s => {
         const icon = $(`#cloud-icon-${s}`);
-        if (icon) icon.classList.toggle('hidden', s !== state);
+        if (icon) icon.classList.toggle('hidden', s !== icona);
     });
 
     const label = $('#cloud-sync-label');
     if (label) {
-        const labels = { disconnected: 'Cloud', connected: 'Sync OK', syncing: 'Sync...', error: 'Errore', offline: 'Offline' };
+        const labels = { disconnected: 'Cloud', connected: 'Sync OK', syncing: 'Sync...', error: 'Errore', offline: 'Offline', irraggiungibile: 'Cloud giù' };
         label.textContent = labels[state] || 'Cloud';
     }
 
@@ -712,7 +761,8 @@ function updateCloudIndicator(state) {
             connected: 'Cloud Sync — Connesso',
             syncing: 'Cloud Sync — Sincronizzazione in corso...',
             error: 'Cloud Sync — Errore di sincronizzazione',
-            offline: 'Cloud Sync — Offline'
+            offline: 'Cloud Sync — Offline',
+            irraggiungibile: 'Il cloud non risponde. Riprovo da solo: non serve rifare l\'accesso.'
         }[state] || 'Cloud Sync';
     }
 }
@@ -796,6 +846,7 @@ function setupCloudAuth() {
 
         try {
             await signIn(email, password);
+            _ricordaAccesso();
             modal.classList.add('hidden');
             updateCloudIndicator('syncing');
 
@@ -842,6 +893,7 @@ function setupCloudAuth() {
                 // Email confirmation required — try auto-login immediately
                 try {
                     await signIn(email, pw);
+                    _ricordaAccesso();
                     _currentUserRole = await getUserRole();
                     _currentUserEmail = email;
                     _applyRoleRestrictions(_currentUserRole);
@@ -898,6 +950,7 @@ function setupCloudAuth() {
             await signOut();
             _currentUserRole = null;
             _currentUserEmail = null;
+            _dimenticaAccesso();
             updateCloudIndicator('disconnected');
             $('#viewer-banner')?.classList.add('hidden');
             modal.classList.add('hidden');

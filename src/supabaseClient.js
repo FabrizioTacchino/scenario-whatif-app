@@ -15,6 +15,32 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     }
 });
 
+/**
+ * Il cloud risponde? Serve a distinguere "non sei entrato" da "il cloud e'
+ * giu'": viste dall'app le due cose si assomigliano - in entrambi i casi non
+ * c'e' una sessione utilizzabile - ma la prima si risolve col login e la
+ * seconda aspettando. Confonderle manda sei persone a rifare un accesso che
+ * non serviva.
+ *
+ * Chiede solo se il servizio e' vivo: non tocca la sessione e non ha bisogno
+ * di essere autenticata.
+ */
+export async function cloudRaggiungibile(millisecondi = 6000) {
+    const taglio = new AbortController();
+    const timer = setTimeout(() => taglio.abort(), millisecondi);
+    try {
+        const r = await fetch(`${SUPABASE_URL}/auth/v1/health`, {
+            headers: { apikey: SUPABASE_ANON_KEY },
+            signal: taglio.signal,
+        });
+        return r.ok;
+    } catch {
+        return false;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 // ─── Auth helpers ────────────────────────────────────────────
 
 export async function signUp(email, password) {
