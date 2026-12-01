@@ -21,7 +21,7 @@ import { registraRinomina, rilevaCodiciSuperati, pushRinomineToCloud, pullRinomi
 import { PAESI, listaPaesi, getPaese, setMappa, rinominaPaese, codiciDaAssegnare, pullPaesiFromCloud, pushPaesiToCloud } from './commessePaese.js';
 import { computeResourceMatrix, computeResourceKpis } from './resourceEngine.js';
 import { generateReport } from './reportGenerator.js';
-import { supabase, signIn, signUp, signOut, getSession, onAuthStateChange, getUserRole, listUsers, updateUserRole, cloudRaggiungibile } from './supabaseClient.js';
+import { supabase, signIn, signUp, signOut, getSession, onAuthStateChange, getUserRole, listUsers, updateUserRole, cloudRaggiungibile, inviaCodiceRecupero, cambiaPasswordConCodice } from './supabaseClient.js';
 import { initSync, stopSync, sincronizzaAdesso, getSyncStatus, onSyncStatusChange, trackDeletion, getCurrentRole, canWrite, fetchAllScenariosFromCloud, pushScenarioApproval, pushScenarioDelete, pushSingleScenario, pushScenarioRestore, onPresenceChange, getOnlineUsers, deleteAllocazioniScenarioCloud, purgeScenarioCloud, pushBaselineNow, pushScenariNow, pushAllocazioniNow } from './syncManager.js';
 import { Chart, registerables } from 'chart.js';
 import ChartDataLabels from 'chartjs-plugin-datalabels';
@@ -805,6 +805,7 @@ function setupCloudAuth() {
         } else {
             // Show login form
             $('#cloud-auth-tabs').classList.remove('hidden');
+            $('#cloud-recovery-form')?.classList.add('hidden');
             $('#cloud-login-form').classList.remove('hidden');
             $('#cloud-register-form').classList.add('hidden');
             $('#cloud-logged-in').classList.add('hidden');
@@ -869,6 +870,86 @@ function setupCloudAuth() {
         } catch (err) {
             errEl.textContent = _translateAuthError(err.message);
             errEl.classList.remove('hidden');
+        }
+    });
+
+    // ── Recupero password ────────────────────────────────────
+    const _formRecupero = $('#cloud-recovery-form');
+    const _msgRecupero = $('#cloud-recovery-msg');
+
+    function _mostraRecupero(mostra) {
+        $('#cloud-login-form')?.classList.toggle('hidden', mostra);
+        $('#cloud-auth-tabs')?.classList.toggle('hidden', mostra);
+        _formRecupero?.classList.toggle('hidden', !mostra);
+        if (_msgRecupero) { _msgRecupero.textContent = ''; _msgRecupero.classList.add('hidden'); }
+        // L'email gia' scritta nell'accesso si porta dietro: non farla
+        // ribattere e' il minimo per chi e' gia' in difficolta'.
+        const scritta = $('#cloud-login-email')?.value?.trim();
+        if (mostra && scritta) $('#cloud-recovery-email').value = scritta;
+    }
+
+    function _diciRecupero(testo, errore) {
+        if (!_msgRecupero) return;
+        _msgRecupero.textContent = testo;
+        _msgRecupero.classList.remove('hidden');
+        _msgRecupero.style.color = errore ? '' : 'var(--success, #22c55e)';
+    }
+
+    $('#btn-password-dimenticata')?.addEventListener('click', () => _mostraRecupero(true));
+    $('#btn-torna-accesso')?.addEventListener('click', () => _mostraRecupero(false));
+
+    $('#btn-invia-codice')?.addEventListener('click', async () => {
+        const email = $('#cloud-recovery-email').value.trim();
+        if (!email) { _diciRecupero('Scrivi prima la tua email.', true); return; }
+        const bottone = $('#btn-invia-codice');
+        bottone.disabled = true;
+        try {
+            await inviaCodiceRecupero(email);
+            _diciRecupero('Codice inviato. Guarda la posta, anche nello spam.', false);
+        } catch (err) {
+            _diciRecupero(_translateAuthError(err.message), true);
+        } finally {
+            bottone.disabled = false;
+        }
+    });
+
+    _formRecupero?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const email = $('#cloud-recovery-email').value.trim();
+        const codice = $('#cloud-recovery-code').value.trim();
+        const nuova = $('#cloud-recovery-password').value;
+        if (!codice) { _diciRecupero('Manca il codice che hai ricevuto per email.', true); return; }
+        if (nuova.length < 6) { _diciRecupero('La password nuova deve avere almeno 6 caratteri.', true); return; }
+        try {
+            await cambiaPasswordConCodice(email, codice, nuova);
+            _ricordaAccesso();
+            $('#cloud-recovery-code').value = '';
+            $('#cloud-recovery-password').value = '';
+            // Da qui in poi sono gli stessi passi del form di accesso: il
+            // cambio password apre gia' la sessione, quindi e' un accesso
+            // riuscito a tutti gli effetti.
+            modal.classList.add('hidden');
+            updateCloudIndicator('syncing');
+            _currentUserRole = await getUserRole();
+            _currentUserEmail = email;
+            const result = await initSync();
+            _applicaEsitoSync(result);
+            $('#cloud-user-email').textContent = email;
+            _applyRoleRestrictions(_currentUserRole);
+            if (result === 'pulled') {
+                const saved = loadBaseline();
+                if (saved) {
+                    appData = saved;
+                    $('#upload-overlay').classList.add('hidden');
+                    $('#app').classList.remove('hidden');
+                    initApp();
+                }
+            }
+        } catch (err) {
+            const m = String(err.message || '');
+            _diciRecupero(/expired|invalid/i.test(m)
+                ? 'Codice sbagliato o scaduto: chiedine un altro.'
+                : _translateAuthError(m), true);
         }
     });
 

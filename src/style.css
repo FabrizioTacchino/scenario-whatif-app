@@ -2966,6 +2966,27 @@ body {
 }
 .cloud-auth-error.hidden { display: none; }
 
+.cloud-auth-link {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 4px;
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-family: var(--font);
+  font-size: .78rem;
+  cursor: pointer;
+  text-align: center;
+}
+.cloud-auth-link:hover { text-decoration: underline; }
+.cloud-auth-hint {
+  font-size: .78rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin-bottom: 12px;
+}
+
 /* Role badges */
 .role-badge {
   display: inline-block;

@@ -60,6 +60,32 @@ export async function signOut() {
     if (error) throw error;
 }
 
+/**
+ * Chiede a Supabase di mandare il codice di recupero all'indirizzo dato.
+ *
+ * Il modello della mail dev'essere impostato per scrivere {{ .Token }}, cioe'
+ * un codice di sei cifre. Il link che Supabase metterebbe al suo posto punta
+ * al Site URL del progetto - qui il predefinito http://localhost:3000 - che
+ * su un'applicazione desktop non apre nulla: nessuno serve quella pagina.
+ * Col codice invece il giro si chiude dentro l'app.
+ */
+export async function inviaCodiceRecupero(email) {
+    const { error } = await supabase.auth.resetPasswordForEmail(email);
+    if (error) throw error;
+}
+
+/**
+ * Verifica il codice e imposta la password nuova. Il primo passo apre gia'
+ * una sessione, quindi al ritorno la persona e' dentro: chi chiama puo'
+ * proseguire come dopo un accesso riuscito.
+ */
+export async function cambiaPasswordConCodice(email, codice, nuovaPassword) {
+    const { error: erroreCodice } = await supabase.auth.verifyOtp({ email, token: codice, type: 'recovery' });
+    if (erroreCodice) throw erroreCodice;
+    const { error: errorePassword } = await supabase.auth.updateUser({ password: nuovaPassword });
+    if (errorePassword) throw errorePassword;
+}
+
 export async function getSession() {
     const { data, error } = await supabase.auth.getSession();
     if (error) throw error;
