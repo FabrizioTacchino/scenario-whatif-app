@@ -15,7 +15,7 @@ import {
 import { exportToExcel, exportToCSV, exportToTemplate, exportChartToExcel } from './exportManager.js';
 import { initResourceModule, renderResourceTab, onScenarioDuplicated, apriRinominaCommessa } from './resourceUI.js';
 import { renameCommessaCodice, listPersone, listAllocazioni, deleteAllocazioniScenario, setEffectiveDatesResolver } from './resourceManager.js';
-import { safeSetItem, trackChanges, onStorageError, getStorageUsage } from './storage.js';
+import { safeSetItem, trackChanges, onStorageError, getStorageUsage, annotaRimappature, leggiRimappature, risolviPersona } from './storage.js';
 import * as notify from './notify.js';
 import { registraRinomina, rilevaCodiciSuperati, pushRinomineToCloud, pullRinomineFromCloud } from './commesseRinominate.js';
 import { PAESI, listaPaesi, getPaese, setMappa, rinominaPaese, codiciDaAssegnare, pullPaesiFromCloud, pushPaesiToCloud } from './commessePaese.js';
@@ -207,13 +207,19 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Le duplicate tolte qui sono cancellazioni: vanno propagate al cloud,
                 // altrimenti il pull successivo le riporta indietro.
                 _persone.forEach((p, i) => { if (_removeP.has(i) && p.id) trackDeletion('persona', p.id); });
+                // Le coppie vanno annotate: le allocazioni che non sono qui
+                // adesso arrivano dal cloud dopo, e vanno ricucite anche loro.
+                annotaRimappature(_idRemap);
                 // Remap allocazioni: solo quelle il cui personaId cambia davvero
                 const _rawA = localStorage.getItem('whatif_allocazioni');
                 if (_rawA) {
                     const _allocs = JSON.parse(_rawA);
+                    const _reg = leggiRimappature();
                     const _rimappate = [];
                     for (const a of _allocs) {
-                        const nid = _idRemap.get(a.personaId);
+                        // Non _idRemap.get(): con tre doppioni quello da' il
+                        // passo intermedio, che e' morto quanto il primo.
+                        const nid = risolviPersona(a.personaId, _reg);
                         if (nid && nid !== a.personaId) { a.personaId = nid; _rimappate.push(a.id); }
                     }
                     if (_rimappate.length) {

@@ -7,7 +7,8 @@
 import { supabase, getSession, getUserRole } from './supabaseClient.js';
 import {
     safeSetItem, getDirty, clearDirty, clearDirtySynced, snapshotDirty,
-    countPendingChanges, DIRTY_TYPE_BY_SYNC_KEY
+    countPendingChanges, DIRTY_TYPE_BY_SYNC_KEY,
+    trackChanges, leggiRimappature, annotaRimappature, risolviPersona
 } from './storage.js';
 
 // ─── Constants ───────────────────────────────────────────────
@@ -1151,6 +1152,28 @@ async function _pullPersone() {
     }
 }
 
+/**
+ * Riaggancia le allocazioni alla persona superstite, seguendo il registro
+ * delle deduplicazioni. Le righe toccate vengono segnate da rispedire, cosi
+ * la correzione arriva al cloud e vale per tutti - era il pezzo che mancava:
+ * prima la deduplica sistemava solo la copia locale e il cloud restava rotto.
+ * @returns {number} quante allocazioni sono state ricucite
+ */
+function _ricuciAllocazioni(allocazioni) {
+    const reg = leggiRimappature();
+    if (!allocazioni || !allocazioni.length || Object.keys(reg).length === 0) return 0;
+    const ricucite = [];
+    for (const a of allocazioni) {
+        const giusto = risolviPersona(a.personaId, reg);
+        if (giusto && giusto !== a.personaId) { a.personaId = giusto; ricucite.push(a.id); }
+    }
+    if (ricucite.length) {
+        console.info(`[SyncManager] ${ricucite.length} allocazioni riagganciate a una persona superstite`);
+        trackChanges('allocazione', ricucite);
+    }
+    return ricucite.length;
+}
+
 async function _pullAllocazioni() {
     // Paginazione: Supabase di default limita a 1000 righe per query.
     // Senza paginazione, scenari oltre la soglia vengono "tagliati fuori"
@@ -1191,6 +1214,11 @@ async function _pullAllocazioni() {
             createdAt: row.created_at,
             updatedAt: row.updated_at
         }));
+        // Le allocazioni che arrivano adesso possono puntare a una persona
+        // assorbita da una deduplica fatta tempo fa, magari su un altro PC.
+        // Qui le ricuciamo prima di salvarle, e le rimandiamo su: altrimenti
+        // il cloud resta orfano e il giro ricomincia al prossimo pull.
+        _ricuciAllocazioni(allocazioni);
         safeSetItem('whatif_allocazioni', JSON.stringify(
             _mergeRows('whatif_allocazioni', 'allocazione', allocazioni)));
     }
@@ -1617,19 +1645,32 @@ function _deduplicatePersone() {
         const cleaned = persone.filter((p, i) => !toRemove.has(i) || dirtyP.has(p.id));
         safeSetItem('whatif_persone', JSON.stringify(cleaned));
 
+        // Le coppie restano scritte: le allocazioni che adesso non sono su
+        // questo PC arrivano dal cloud piu' tardi, e vanno ricucite anche
+        // allora. Senza il registro quel treno era perso per sempre.
+        annotaRimappature(idRemap);
+
         // Remap allocazioni referencing removed persone IDs
         try {
             const allocRaw = localStorage.getItem('whatif_allocazioni');
             if (allocRaw) {
                 const allocs = JSON.parse(allocRaw);
-                let remapped = 0;
+                // risolviPersona segue la catena: con tre o piu' doppioni
+                // idRemap.get() da' solo il passo successivo, che puo' essere
+                // a sua volta una persona buttata. Il registro si legge una
+                // volta sola: dentro al giro sarebbero migliaia di letture.
+                const reg = leggiRimappature();
+                const ricucite = [];
                 for (const a of allocs) {
-                    const newId = idRemap.get(a.personaId);
-                    if (newId) { a.personaId = newId; remapped++; }
+                    const giusto = risolviPersona(a.personaId, reg);
+                    if (giusto && giusto !== a.personaId) { a.personaId = giusto; ricucite.push(a.id); }
                 }
-                if (remapped > 0) {
-                    console.info(`[SyncManager] Remapped ${remapped} allocazioni after persona dedup`);
+                if (ricucite.length > 0) {
+                    console.info(`[SyncManager] Remapped ${ricucite.length} allocazioni after persona dedup`);
                     safeSetItem('whatif_allocazioni', JSON.stringify(allocs));
+                    // Senza questa riga la correzione restava su questo PC e il
+                    // cloud continuava a puntare alla persona morta.
+                    trackChanges('allocazione', ricucite);
                 }
             }
         } catch (e) { console.warn('[SyncManager] Remap after persona dedup error:', e); }

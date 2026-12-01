@@ -175,6 +175,58 @@ export function trackChanges(type, localIds = []) {
     if (cambiato) _writeVersions(type, v);
 }
 
+// ─── Persone assorbite da una deduplica ─────────────────────
+// La deduplica tiene una persona e butta i suoi doppioni, poi riaggancia le
+// allocazioni alla superstite. Il guaio: lo faceva solo per le allocazioni che
+// stavano su quel PC in quel momento, e la correzione non veniva nemmeno
+// rispedita. Il cloud restava con il riferimento morto, al pull successivo
+// l'allocazione orfana tornava, e in Economics compariva "Persona non trovata".
+// Il registro qui sotto sopravvive alla deduplica: le allocazioni che arrivano
+// dopo vengono ricucite alla persona giusta e rispedite.
+const PERSONE_RIMAPPATE_KEY = 'whatif_persone_rimappate';
+
+/** Il registro: vecchio id → id della superstite. */
+export function leggiRimappature() {
+    try {
+        const r = JSON.parse(localStorage.getItem(PERSONE_RIMAPPATE_KEY) || '{}');
+        return (r && typeof r === 'object' && !Array.isArray(r)) ? r : {};
+    } catch { return {}; }
+}
+
+/** Annota le coppie trovate da una deduplica (una Map, o un elenco di coppie). */
+export function annotaRimappature(coppie) {
+    const elenco = coppie instanceof Map ? [...coppie.entries()] : (coppie || []);
+    if (!elenco.length) return 0;
+    const reg = leggiRimappature();
+    let aggiunte = 0;
+    for (const [vecchio, nuovo] of elenco) {
+        if (!vecchio || !nuovo || vecchio === nuovo) continue;
+        if (reg[vecchio] === nuovo) continue;
+        reg[vecchio] = nuovo;
+        aggiunte++;
+    }
+    if (aggiunte) safeSetItem(PERSONE_RIMAPPATE_KEY, JSON.stringify(reg));
+    return aggiunte;
+}
+
+/**
+ * Segue la catena fino alla superstite. Con quattro doppioni la deduplica
+ * scrive A→B, B→C, C→D: senza questo giro un'allocazione appesa ad A finirebbe
+ * su B, che e' morta quanto A. Il limite di venti passi e' per non restare
+ * incastrati se il registro contenesse un anello.
+ */
+export function risolviPersona(id, registro) {
+    if (!id) return id;
+    const reg = registro || leggiRimappature();
+    let corrente = id;
+    for (let passi = 0; passi < 20; passi++) {
+        const prossimo = reg[corrente];
+        if (!prossimo || prossimo === corrente) break;
+        corrente = prossimo;
+    }
+    return corrente;
+}
+
 /** Id delle righe da sincronizzare. */
 export function getDirty(type) {
     return new Set(Object.keys(_readVersions(type) || {}));
