@@ -1209,9 +1209,158 @@ function _renderCommesseRisorse() {
     _renderCommessaDetail(scenarioId, commesse, selectedCommesse, dateRange);
 }
 
+// ─── Riepilogo in fondo a Economics ──────────────────────────
+// Due tabelle con la torta accanto: una per centro di costo, una per
+// societa'. Le somme NON vengono ricalcolate: si accumulano nello stesso
+// giro che produce le righe delle commesse, quindi chiudono sui KPI in alto
+// per costruzione. Un secondo conteggio, prima o poi, diverge.
+
+// Colori fissi, di media intensita': si leggono sia sul tema chiaro sia su
+// quello scuro. Oggi i centri di costo sono nove, lo spazio e' abbondante.
+const _COLORI_RIEPILOGO = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#a855f7',
+                          '#84cc16', '#ec4899', '#14b8a6', '#f97316', '#3b82f6', '#64748b'];
+
+const _tortaRiepilogo = {};
+
+/**
+ * Le torte vanno distrutte PRIMA che il pannello venga riscritto. Ogni
+ * cambio di filtro e ogni click sull'ordinamento rifanno l'innerHTML: senza
+ * questo Chart.js resta attaccato a canvas che non esistono piu', e alla
+ * ricreazione protesta che il canvas e' gia' in uso.
+ */
+function _distruggiTorteRiepilogo() {
+    for (const id of Object.keys(_tortaRiepilogo)) {
+        try { _tortaRiepilogo[id].destroy(); } catch { /* gia' andata */ }
+        delete _tortaRiepilogo[id];
+    }
+}
+
+/** Le voci ordinate dalla piu' pesante: la torta e la tabella devono coincidere. */
+function _vociRiepilogo(mappa) {
+    const voci = [...mappa.entries()].map(([nome, v]) => ({ nome, teorico: v.teorico, prob: v.prob }));
+    voci.sort((a, b) => b.teorico - a.teorico);
+    return voci;
+}
+
+function _bloccoRiepilogo(titolo, intestazione, mappa, idCanvas) {
+    const voci = _vociRiepilogo(mappa);
+    if (!voci.length) {
+        return `<div class="res-riepilogo-blocco"><h4>${titolo}</h4>
+            <p class="res-riepilogo-vuoto">Nessun costo da riepilogare con i filtri attuali.</p></div>`;
+    }
+    const totTeorico = voci.reduce((s, v) => s + v.teorico, 0);
+    const totProb = voci.reduce((s, v) => s + v.prob, 0);
+    const quota = (v) => (totTeorico > 0 ? (v / totTeorico * 100).toFixed(1).replace('.', ',') : '—');
+    const righe = voci.map((v, i) => `
+        <tr>
+            <td><span class="res-riepilogo-pallino" style="background:${_COLORI_RIEPILOGO[i % _COLORI_RIEPILOGO.length]}"></span>${_esc(v.nome)}</td>
+            <td class="col-num">${formatEuro(v.teorico)}</td>
+            <td class="col-num">${formatEuro(v.prob)}</td>
+            <td class="col-num">${quota(v.teorico)}%</td>
+        </tr>`).join('');
+    // Con tutto a zero la torta non si disegna: un cerchio di niente non dice
+    // niente. Succede davvero, per esempio su una commessa allo 0%.
+    const torta = totTeorico > 0
+        ? `<div class="res-riepilogo-torta"><canvas id="${idCanvas}"></canvas></div>`
+        : '';
+    return `
+        <div class="res-riepilogo-blocco">
+            <h4>${titolo}</h4>
+            <div class="res-riepilogo-contenuto">
+                <table class="res-table res-riepilogo-tab">
+                    <thead><tr>
+                        <th>${intestazione}</th>
+                        <th class="col-num">Costo allocato</th>
+                        <th class="col-num">Probabilizzato</th>
+                        <th class="col-num">Quota</th>
+                    </tr></thead>
+                    <tbody>${righe}</tbody>
+                    <tfoot><tr>
+                        <th>Totale</th>
+                        <th class="col-num">${formatEuro(totTeorico)}</th>
+                        <th class="col-num">${formatEuro(totProb)}</th>
+                        <th class="col-num">${totTeorico > 0 ? '100,0%' : '—'}</th>
+                    </tr></tfoot>
+                </table>
+                ${torta}
+            </div>
+        </div>`;
+}
+
+function _riepilogoHtml(perCdc, perSocieta) {
+    if (perCdc.size === 0 && perSocieta.size === 0) return '';
+    return `
+        <div class="res-commessa-card res-riepilogo-card">
+            <div class="res-commessa-card-header">
+                <div>
+                    <h3>Riepilogo costi</h3>
+                    <span class="res-riepilogo-sub">Stesso perimetro dei filtri qui sopra</span>
+                </div>
+            </div>
+            ${_bloccoRiepilogo('Per centro di costo', 'CDC', perCdc, 'chart-riepilogo-cdc')}
+            ${_bloccoRiepilogo('Per società', 'Società', perSocieta, 'chart-riepilogo-societa')}
+        </div>`;
+}
+
+function _disegnaTorta(idCanvas, mappa) {
+    const canvas = document.getElementById(idCanvas);
+    if (!canvas) return;
+    const voci = _vociRiepilogo(mappa);
+    const totale = voci.reduce((s, v) => s + v.teorico, 0);
+    if (!voci.length || totale <= 0) return;
+    const stile = getComputedStyle(document.documentElement);
+    // Chart.js disegna su canvas: le var(--...) del CSS non le risolve, vanno
+    // lette qui o il testo esce nero anche sul tema scuro.
+    const testo = (stile.getPropertyValue('--text-secondary') || '').trim() || '#475569';
+    const bordo = (stile.getPropertyValue('--bg-card') || '').trim() || '#ffffff';
+    _tortaRiepilogo[idCanvas] = new Chart(canvas, {
+        type: 'pie',
+        plugins: [ChartDataLabels],
+        data: {
+            labels: voci.map(v => v.nome),
+            datasets: [{
+                data: voci.map(v => v.teorico),
+                backgroundColor: voci.map((_, i) => _COLORI_RIEPILOGO[i % _COLORI_RIEPILOGO.length]),
+                borderColor: bordo,
+                borderWidth: 2,
+            }],
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { position: 'right', labels: { color: testo, boxWidth: 12, padding: 8, font: { size: 11 } } },
+                tooltip: { callbacks: {
+                    label: (c) => `${c.label}: ${formatEuro(c.parsed)} (${(c.parsed / totale * 100).toFixed(1).replace('.', ',')}%)`,
+                } },
+                datalabels: {
+                    color: '#ffffff',
+                    font: { size: 11, weight: '700' },
+                    // Sotto il 5% la scritta non ci sta nella fetta: la quota
+                    // resta nella tabella accanto e nel tooltip.
+                    formatter: (v) => { const q = v / totale * 100; return q >= 5 ? q.toFixed(0) + '%' : ''; },
+                },
+            },
+        },
+    });
+}
+
+function _disegnaTorteRiepilogo(perCdc, perSocieta) {
+    try {
+        _disegnaTorta('chart-riepilogo-cdc', perCdc);
+        _disegnaTorta('chart-riepilogo-societa', perSocieta);
+    } catch (e) {
+        // Un grafico che non parte non deve portarsi via la tabella.
+        console.warn('[Risorse] Riepilogo: torta non disegnata:', e);
+    }
+}
+
 function _renderCommessaDetail(scenarioId, commesse, selectedCommesse = [], dateRange = {}) {
     const panel = $('#res-commessa-detail');
     if (!panel) return;
+
+    // Prima di qualsiasi uscita e prima di riscrivere il pannello.
+    _distruggiTorteRiepilogo();
 
     const persone = listPersone();
     let commesseDaRender = selectedCommesse.length
@@ -1279,6 +1428,20 @@ function _renderCommessaDetail(scenarioId, commesse, selectedCommesse = [], date
 
     let grandTeorico = 0, grandProb = 0, grandFte = 0;
     const grandPersoneSet = new Set();
+
+    // Riepilogo in fondo. Si riempie dentro il ciclo delle righe, con gli
+    // stessi addendi dei totali: niente secondo conteggio, niente divergenze.
+    const perCdc = new Map();
+    const perSocieta = new Map();
+    const _accumula = (mappa, chiave, teorico, probabilizzato) => {
+        // Oggi nessuno e' senza CDC o societa', ma un'importazione futura
+        // potrebbe lasciarli vuoti: meglio un cassetto visibile che un buco.
+        const k = String(chiave || '').trim() || 'Non assegnato';
+        const v = mappa.get(k) || { teorico: 0, prob: 0 };
+        v.teorico += teorico;
+        v.prob += probabilizzato;
+        mappa.set(k, v);
+    };
     const allRuoli = listRuoli();
 
     // Indice delle persone: prima ogni riga faceva persone.find() su 94 elementi
@@ -1307,6 +1470,8 @@ function _renderCommessaDetail(scenarioId, commesse, selectedCommesse = [], date
             const costoAlloc = costoMese * mesi;
             costoTeorico += costoAlloc;
             costoProb += costoAlloc * prob;
+            _accumula(perCdc, p.cdc, costoAlloc, costoAlloc * prob);
+            _accumula(perSocieta, p.societa, costoAlloc, costoAlloc * prob);
             fteTotal += a.percentuale / 100;
             personeCommessaSet.add(a.personaId);
             grandPersoneSet.add(a.personaId);
@@ -1472,7 +1637,10 @@ function _renderCommessaDetail(scenarioId, commesse, selectedCommesse = [], date
             </div>
         </div>` : '';
 
-    panel.innerHTML = totalHtml + cards;
+    panel.innerHTML = totalHtml + cards + _riepilogoHtml(perCdc, perSocieta);
+
+    // Dopo l'innerHTML: i canvas devono esistere nel documento.
+    _disegnaTorteRiepilogo(perCdc, perSocieta);
 
     // Sort colonne tabelle economics
     panel.querySelectorAll('.res-econ-sort').forEach(th => {
