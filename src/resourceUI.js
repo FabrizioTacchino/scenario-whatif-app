@@ -1237,7 +1237,9 @@ function _distruggiTorteRiepilogo() {
 
 /** Le voci ordinate dalla piu' pesante: la torta e la tabella devono coincidere. */
 function _vociRiepilogo(mappa) {
-    const voci = [...mappa.entries()].map(([nome, v]) => ({ nome, teorico: v.teorico, prob: v.prob }));
+    const voci = [...mappa.entries()].map(([nome, v]) => ({
+        nome, teorico: v.teorico, prob: v.prob, persone: v.persone ? v.persone.size : 0,
+    }));
     voci.sort((a, b) => b.teorico - a.teorico);
     return voci;
 }
@@ -1250,10 +1252,18 @@ function _bloccoRiepilogo(titolo, intestazione, mappa, idCanvas) {
     }
     const totTeorico = voci.reduce((s, v) => s + v.teorico, 0);
     const totProb = voci.reduce((s, v) => s + v.prob, 0);
+    // Il totale delle teste e' l'unione, non la somma delle colonne: oggi i
+    // cassetti non si sovrappongono (ogni persona ha un solo CDC e una sola
+    // societa') e le due cose coincidono, ma l'unione resta giusta comunque.
+    const tuttePersone = new Set();
+    for (const v of mappa.values()) {
+        if (v.persone) for (const id of v.persone) tuttePersone.add(id);
+    }
     const quota = (v) => (totTeorico > 0 ? (v / totTeorico * 100).toFixed(1).replace('.', ',') : '—');
     const righe = voci.map((v, i) => `
         <tr>
             <td><span class="res-riepilogo-pallino" style="background:${_COLORI_RIEPILOGO[i % _COLORI_RIEPILOGO.length]}"></span>${_esc(v.nome)}</td>
+            <td class="col-num">${v.persone}</td>
             <td class="col-num">${formatEuro(v.teorico)}</td>
             <td class="col-num">${formatEuro(v.prob)}</td>
             <td class="col-num">${quota(v.teorico)}%</td>
@@ -1270,6 +1280,7 @@ function _bloccoRiepilogo(titolo, intestazione, mappa, idCanvas) {
                 <table class="res-table res-riepilogo-tab">
                     <thead><tr>
                         <th>${intestazione}</th>
+                        <th class="col-num">Persone</th>
                         <th class="col-num">Costo allocato</th>
                         <th class="col-num">Probabilizzato</th>
                         <th class="col-num">Quota</th>
@@ -1277,6 +1288,7 @@ function _bloccoRiepilogo(titolo, intestazione, mappa, idCanvas) {
                     <tbody>${righe}</tbody>
                     <tfoot><tr>
                         <th>Totale</th>
+                        <th class="col-num">${tuttePersone.size}</th>
                         <th class="col-num">${formatEuro(totTeorico)}</th>
                         <th class="col-num">${formatEuro(totProb)}</th>
                         <th class="col-num">${totTeorico > 0 ? '100,0%' : '—'}</th>
@@ -1433,13 +1445,17 @@ function _renderCommessaDetail(scenarioId, commesse, selectedCommesse = [], date
     // stessi addendi dei totali: niente secondo conteggio, niente divergenze.
     const perCdc = new Map();
     const perSocieta = new Map();
-    const _accumula = (mappa, chiave, teorico, probabilizzato) => {
+    const _accumula = (mappa, chiave, teorico, probabilizzato, personaId) => {
         // Oggi nessuno e' senza CDC o societa', ma un'importazione futura
         // potrebbe lasciarli vuoti: meglio un cassetto visibile che un buco.
         const k = String(chiave || '').trim() || 'Non assegnato';
-        const v = mappa.get(k) || { teorico: 0, prob: 0 };
+        const v = mappa.get(k) || { teorico: 0, prob: 0, persone: new Set() };
         v.teorico += teorico;
         v.prob += probabilizzato;
+        // Le teste si contano una volta sola. Una riga qui e' un'allocazione,
+        // e chi lavora su quattro commesse sono quattro righe ma una persona:
+        // sommando le righe il numero sarebbe gonfio senza che si veda.
+        if (personaId) v.persone.add(personaId);
         mappa.set(k, v);
     };
     const allRuoli = listRuoli();
@@ -1470,8 +1486,8 @@ function _renderCommessaDetail(scenarioId, commesse, selectedCommesse = [], date
             const costoAlloc = costoMese * mesi;
             costoTeorico += costoAlloc;
             costoProb += costoAlloc * prob;
-            _accumula(perCdc, p.cdc, costoAlloc, costoAlloc * prob);
-            _accumula(perSocieta, p.societa, costoAlloc, costoAlloc * prob);
+            _accumula(perCdc, p.cdc, costoAlloc, costoAlloc * prob, a.personaId);
+            _accumula(perSocieta, p.societa, costoAlloc, costoAlloc * prob, a.personaId);
             fteTotal += a.percentuale / 100;
             personeCommessaSet.add(a.personaId);
             grandPersoneSet.add(a.personaId);
